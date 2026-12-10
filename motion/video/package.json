@@ -7,7 +7,7 @@
     "render": "remotion render src/index.ts Grifos ../tem-estudo-grifos.mp4 --codec h264 --crf 16 --concurrency 6"
   },
   "dependencies": {
-    "@remotion/cli": "4.0.534",
+    "@remotion/cli": "4.0.549",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "remotion": "4.0.534"
