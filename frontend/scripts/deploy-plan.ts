@@ -51,11 +51,10 @@ export const HOST_CONFIG = [
   ['logrotate-temestudo', '/etc/logrotate.d/temestudo'],
 ] as const
 
-/** What goes up to `envio/` on the VPS on each publish: the `.output` in a
- * tar, the `Dockerfile` and the host configuration. */
+/** What goes up to `envio/` on the VPS on each publish: the image
+ * (`image.sh`), the backup script and the host configuration. */
 const UPLOAD = [
-  'build.tar.gz',
-  'Dockerfile',
+  'image.tar.gz',
   'database-backup.sh',
   ...HOST_CONFIG.map(([name]) => name),
 ] as const
@@ -133,28 +132,46 @@ for i in $(seq 1 300); do
 done`
 }
 
-/** The previous image stays, to roll back to it, and the ones before it go.
- * The `|| true`: on the first deploy grep finds nothing and exits with 1. */
+/** Two images stay beside the live one, to roll back to them, and the older
+ * ones go, by tag. The first of the two is the one `anterior` names, which
+ * after a rollback is not the newest. */
 function olderImages(sha: string) {
-  return String.raw`{ docker images ${APP.container} --format '{{.Tag}}' | grep -vx "sha-${sha}" || true; } | tail -n +2 \
-  | while read -r TAG; do docker rmi "${APP.container}:$TAG" >/dev/null || true; done`
+  return String.raw`KEPT=0
+PREVIOUS=$(cat anterior 2>/dev/null || true)
+if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "${sha}" ] && docker image inspect "${APP.container}:sha-$PREVIOUS" >/dev/null 2>&1; then KEPT=1; fi
+docker images ${APP.container} --format '{{.CreatedAt}}|{{.Tag}}' | sort -r | cut -d'|' -f2 | while read -r TAG; do
+  case "$TAG" in
+    "sha-${sha}"|"sha-$PREVIOUS") continue ;;
+    sha-*) ;;
+    *) continue ;;
+  esac
+  if [ "$KEPT" -lt 2 ]; then KEPT=$((KEPT + 1)); continue; fi
+  docker rmi "${APP.container}:$TAG" >/dev/null || true
+done`
 }
 
 /** One deploy at a time on the VPS. */
 const LOCK = String.raw`exec 9>publicar.lock
 flock -w 600 9 || { echo "Another deploy has been running on the VPS for 10 min." >&2; exit 1; }`
 
-/** The image, built on the VPS from the upload, and the host configuration
- * that came with it, kept in `envio/` for the swap to install. */
-function buildImage(sha: string) {
+/** The image, loaded from the file GitHub Actions built and checked
+ * (`image.sh`): the VPS builds nothing. The host configuration that came with
+ * it stays in `envio/` for the swap to install.
+ *
+ * A commit published again uses the image the VPS already has: loading another
+ * over the same name would leave the first one behind with no tag, where
+ * `olderImages` does not see it. */
+function loadImage(sha: string) {
+  const image = `${APP.container}:sha-${sha}`
   return String.raw`${LOCK}
-rm -rf envio/build
-mkdir -p envio/build
-tar -xzf envio/build.tar.gz -C envio/build
-rm -f envio/build.tar.gz
-docker build -q -f envio/Dockerfile -t ${APP.container}:sha-${sha} envio/build >/dev/null
-rm -rf envio/build
-echo "Image ${APP.container}:sha-${sha} built."
+if docker image inspect ${image} >/dev/null 2>&1; then
+  echo "The VPS already has the image ${image}."
+else
+  docker load -q -i envio/image.tar.gz >/dev/null || { rm -f envio/image.tar.gz; echo "Could not load the image; what was live stays." >&2; exit 1; }
+  docker image inspect ${image} >/dev/null 2>&1 || { echo "The file does not bring the image ${image}; what was live stays." >&2; exit 1; }
+  echo "Image ${image} loaded."
+fi
+rm -f envio/image.tar.gz
 `
 }
 
@@ -395,7 +412,7 @@ export function publishPlan({
       upload: UPLOAD,
       script: 'rm -rf envio && mkdir -p envio',
     },
-    { name: 'Image', script: buildImage(sha) },
+    { name: 'Image', script: loadImage(sha) },
     {
       name: 'Database backup schedule',
       script: `install -m 700 envio/database-backup.sh database-backup.sh
