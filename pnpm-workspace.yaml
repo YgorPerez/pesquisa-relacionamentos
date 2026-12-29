@@ -23,7 +23,7 @@ catalog:
   # O Vite do workspace é o núcleo do Vite+, e o Vitest é o que ele traz
   # (`vp toolchain`). Os três sobem juntos (ADR 0002).
   vite: npm:@voidzero-dev/vite-plus-core@1.3.0
-  vite-plus: 1.3.0
+  vite-plus: 1.5.1
   vitest: 5.0.5
   yaml: ^2.8.1
 
