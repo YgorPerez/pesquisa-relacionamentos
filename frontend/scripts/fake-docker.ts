@@ -8,6 +8,7 @@
 
 import { spawnSync } from 'node:child_process'
 import {
+  appendFileSync,
   chmodSync,
   copyFileSync,
   existsSync,
@@ -30,18 +31,20 @@ LAST="${'$'}{!#}"
 case "$1" in
   image) grep -qxF "$3" "$E/images" ;;
   images)
-    # From newest to oldest, like docker.
-    awk '{ l[NR] = $0 } END { for (i = NR; i > 0; i--) print l[i] }' "$E/images" | while IFS=: read -r REPO TAG; do
-      if [ "$REPO" = "$2" ]; then echo "$TAG"; fi
-    done ;;
+    # As {{.CreatedAt}}|{{.Tag}}; each image is a second newer than the one
+    # above it in the file.
+    N=0
+    while IFS=: read -r REPO TAG; do
+      N=$((N + 1))
+      if [ "$REPO" = "$2" ]; then printf '2026-01-01 00:00:%02d +0000 UTC|%s\n' "$N" "$TAG"; fi
+    done < "$E/images" ;;
   rmi)
     grep -vxF "$2" "$E/images" > "$E/images.new" || true
     mv "$E/images.new" "$E/images" ;;
-  build)
-    while [ $# -gt 0 ]; do
-      if [ "$1" = -t ]; then echo "$2" >> "$E/images"; fi
-      shift
-    done ;;
+  load)
+    # The fake file is the name of the image it brings.
+    [ ! -f "$E/image-does-not-load" ] || { echo "unexpected EOF" >&2; exit 1; }
+    cat "$LAST" >> "$E/images" ;;
   pull) grep -qxF "$3" "$E/images" || echo "$3" >> "$E/images" ;;
   volume) mkdir -p "$E/volumes/$3" ;;
   run)
@@ -132,7 +135,11 @@ exec /usr/bin/install "${'$'}{ARGS[@]}"
 `
 
 /** What the VPS has, or comes to have, before the next script. */
-type Fault = 'app-does-not-answer' | 'nginx-refuses' | 'site-creation-fails'
+type Fault =
+  | 'app-does-not-answer'
+  | 'image-does-not-load'
+  | 'nginx-refuses'
+  | 'site-creation-fails'
 
 /** A new, empty VPS, with Nginx up and nothing of the site. */
 export function fakeVps() {
@@ -214,6 +221,9 @@ export function fakeVps() {
   return {
     vps,
     paths,
+    /** An image that was on the VPS before the test. */
+    addImage: (name: string) =>
+      appendFileSync(join(state, 'images'), `${name}\n`),
     read,
     container,
     /** The `--env-file` the container started with, or `null`. */
@@ -252,15 +262,14 @@ export function fakeVps() {
   }
 }
 
-/** A `frontend/` with an `.output`, the `Dockerfile` and `nginx/`, as
- * `publish` expects. The version goes inside each configuration file. */
+/** An image file and a `frontend/` with `nginx/`, as `publish` expects. The
+ * version goes inside each configuration file. */
 export function fakeFrontend(version: string) {
   const frontend = mkdtempSync(join(tmpdir(), 'fake-frontend-'))
-  mkdirSync(join(frontend, '.output', 'server'), { recursive: true })
-  writeFileSync(join(frontend, '.output', 'server', 'index.mjs'), version)
-  writeFileSync(join(frontend, 'Dockerfile'), 'FROM node:24-alpine\n')
+  const image = join(frontend, 'image.tar.gz')
+  writeFileSync(image, `temestudo-app:sha-${version}\n`)
   mkdirSync(join(frontend, 'nginx'))
   for (const [name] of HOST_CONFIG)
     writeFileSync(join(frontend, 'nginx', name), `${name} ${version}\n`)
-  return join(frontend, '.output')
+  return { frontend, image }
 }

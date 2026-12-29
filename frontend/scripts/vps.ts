@@ -2,12 +2,12 @@
 // Macacos (`frontend/scripts/vps.ts` there). `deploy.yml` calls it like this:
 //
 //   VPS_HOST=… [VPS_USER=root] [VPS_PORT=22] [VPS_SSH_KEY=<the key, or its path>] \
-//     node scripts/vps.ts --publish .output <sha>
+//     node scripts/vps.ts --publish <image.tar.gz> <sha>
 //   … node scripts/vps.ts --rollback [<sha>]
 //
-// `--publish` sends the `.output`, the `Dockerfile`, the vhost and the log
-// rotation (`../nginx/`), builds the `temestudo-app:sha-<sha>` image on the
-// VPS and swaps the container. `--rollback` swaps to an image the VPS already
+// `--publish` sends the `temestudo-app:sha-<sha>` image that GitHub Actions
+// built (`image.sh`), the vhost and the log rotation (`../nginx/`), loads the
+// image on the VPS and swaps the container. `--rollback` swaps to an image the VPS already
 // has: the previous deploy's, without the SHA, or the requested SHA's.
 //
 // What each step does on the VPS is the plan (`deploy-plan.ts`, ADR 0007).
@@ -147,24 +147,26 @@ function followThePlan({
       }
       if (step.upload) {
         if (!upload) throw new Error(`The ${step.name} step needs an upload.`)
-        say('The build goes to the VPS.')
+        say('The image goes to the VPS.')
         vps.upload(upload, step.upload)
       }
     })
   clock.total()
 }
 
-/** Publishes the build's `.output` with the commit's SHA. Outside the test,
- * `email` comes from `GOATCOUNTER_EMAIL` and `commentToken` from
+/** Publishes the commit's image, from the file `image.sh` wrote. `frontend` is
+ * where the host configuration comes from. Outside the test, `email` comes from `GOATCOUNTER_EMAIL` and `commentToken` from
  * `COMMENT_GITHUB_TOKEN`. */
 export function publish({
-  output,
+  image,
+  frontend = resolve(import.meta.dirname, '..'),
   vps,
   say,
   now,
   ...plan
 }: {
-  output: string
+  image: string
+  frontend?: string
   vps: Vps
   say: (l: string) => void
   now?: () => number
@@ -172,23 +174,7 @@ export function publish({
   const steps = publishPlan(plan)
   const work = mkdtempSync(join(tmpdir(), 'publish-temestudo-'))
   try {
-    // The whole `.output`: Nitro serves `public/` from Node itself, and
-    // Nginx only proxies (`../nginx/temestudo.conf`).
-    run('tar', [
-      '-czf',
-      join(work, 'build.tar.gz'),
-      '-C',
-      output,
-      '.',
-      '-C',
-      import.meta.dirname,
-      'database-maintenance.ts',
-      '-C',
-      resolve(import.meta.dirname, '../src/platform'),
-      'database.ts',
-    ])
-    const frontend = resolve(output, '..')
-    copyFileSync(join(frontend, 'Dockerfile'), join(work, 'Dockerfile'))
+    copyFileSync(image, join(work, 'image.tar.gz'))
     copyFileSync(
       join(import.meta.dirname, 'database-backup.sh'),
       join(work, 'database-backup.sh'),
@@ -246,7 +232,7 @@ if (import.meta.main) {
   const say = (line: string) => console.log(`[vps] ${line}`)
   const usage = () => {
     console.error(
-      '[vps] Usage: VPS_HOST=… [VPS_USER=root] [VPS_PORT=22] [VPS_SSH_KEY=…] node scripts/vps.ts --publish <.output> <sha> | --rollback [<sha>]',
+      '[vps] Usage: VPS_HOST=… [VPS_USER=root] [VPS_PORT=22] [VPS_SSH_KEY=…] node scripts/vps.ts --publish <image.tar.gz> <sha> | --rollback [<sha>]',
     )
     process.exit(1)
   }
@@ -261,7 +247,7 @@ if (import.meta.main) {
       process.env,
     )
     publish({
-      output: resolve(a),
+      image: resolve(a),
       sha: b,
       email: read.GOATCOUNTER_EMAIL,
       commentToken: read.COMMENT_GITHUB_TOKEN,

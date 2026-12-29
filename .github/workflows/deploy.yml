@@ -1,8 +1,10 @@
 # Each merge into main publishes the site at https://temestudo.cloud (spec
 # #23, "Deploy"; `docs/deploy.md`). The `testes-e-build` job runs the tests
-# and the content build, and three `e2e` shards run beside it. `publicar` sends that same build to the VPS over
-# SSH, and `frontend/scripts/vps.ts` swaps the container without taking the
-# site down and ensures the GoatCounter container at stats.temestudo.cloud.
+# and the content build, makes the image and checks that it answers, and three
+# `e2e` shards run beside it. `publicar` sends that same image to the VPS over
+# SSH, which builds nothing, and `frontend/scripts/vps.ts` swaps the container
+# without taking the site down and ensures the GoatCounter container at
+# stats.temestudo.cloud.
 #
 # Without the `VPS_*` secrets, `publicar` is skipped with a warning, and the
 # workflow ends green. They come in through `frontend/scripts/deploy-wizard.sh`.
@@ -108,15 +110,18 @@ jobs:
           fi
           pnpm build
 
-      # upload-artifact skips dot folders, like `.output`: it goes in a tar.
-      - name: Pack the build
-        run: tar -czf build.tar.gz -C frontend .output
+      # The image that goes to the VPS (#966). A registry would need a package
+      # made public by hand; the file goes over the SSH the deploy already has.
+      - name: Build and check the image
+        run: bash frontend/scripts/image.sh "$GITHUB_SHA" image.tar.gz
 
-      - name: Upload the build
+      - name: Upload the image
         uses: actions/upload-artifact@v4
         with:
-          name: build
-          path: build.tar.gz
+          name: image
+          path: image.tar.gz
+          # Already gzip.
+          compression-level: 0
           retention-days: 7
 
   # `pnpm e2e` builds on top of the fixture content (`frontend/e2e/library`)
@@ -189,14 +194,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Download the build
+      - name: Download the image
         uses: actions/download-artifact@v4
         with:
-          name: build
+          name: image
           path: frontend
-
-      - name: Unpack the build
-        run: tar -xzf build.tar.gz && rm build.tar.gz
 
       - name: Publish to the VPS
         env:
@@ -211,7 +213,7 @@ jobs:
           # private sources repo (ADR 0043). It goes to `app.env` on the VPS;
           # without the secret, the VPS keeps the one it had, if any.
           COMMENT_GITHUB_TOKEN: ${{ secrets.COMMENT_GITHUB_TOKEN }}
-        run: node scripts/vps.ts --publish .output "$GITHUB_SHA"
+        run: node scripts/vps.ts --publish image.tar.gz "$GITHUB_SHA"
 
       # From outside, over the internet (ADR 0008): the page arrives with
       # Referrer-Policy, each asset it cites arrives with its own type, and

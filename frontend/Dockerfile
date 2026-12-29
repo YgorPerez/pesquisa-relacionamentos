@@ -4,8 +4,9 @@
 # imports, and there is no `pnpm install` in here. The app has no native
 # package, so the image is alpine.
 #
-# The deploy builds the image, on the VPS itself (`scripts/vps.ts`), with the
-# commit SHA in the name. To build and run it here:
+# GitHub Actions builds the image, with the commit SHA in the name, and checks
+# it (`scripts/image.sh`); the VPS only loads it (`scripts/vps.ts`). To build
+# and run it here:
 #
 #   pnpm build
 #   cp scripts/database-maintenance.ts .output/

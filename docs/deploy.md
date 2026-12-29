@@ -2,16 +2,16 @@
 
 O site roda numa VPS da Hostinger (Ubuntu 26.04) que só serve a ele. O app é um contêiner Docker em `127.0.0.1`, atrás do Nginx do host, com certificado do certbot por webroot. O DNS fica na Hostinger, onde o domínio foi comprado. Ao lado do app, outro contêiner roda o GoatCounter em stats.temestudo.cloud. O molde é o deploy do Festival dos Macacos, sem homologação e sem Sentry. O app tem um SQLite no volume `temestudo-data`; o SQLite do GoatCounter continua separado.
 
-| Peça                                                           | Onde                                                                                                                 |
-| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| Imagem                                                         | `frontend/Dockerfile` (o `.output` do build, em `node:24-alpine`)                                                    |
-| Formato do log, vhosts, TLS e rotação                          | `frontend/nginx/log-without-query.conf`, `temestudo.conf`, `temestudo-stats.conf`, `tls.conf`, `logrotate-temestudo` |
-| Etapas e scripts da VPS (troca blue/green, volta, GoatCounter) | `frontend/scripts/deploy-plan.ts` ([ADR 0007](adr/0007-the-deploy-plan-stays-separate-from-ssh.md))                  |
-| Execução pelo SSH, com o tempo de cada etapa                   | `frontend/scripts/vps.ts`, `stopwatch.ts` ([ADR 0009](adr/0009-the-deploy-log-times-each-step.md))                   |
-| Conferência de fora                                            | `frontend/scripts/check-live.ts` ([ADR 0008](adr/0008-the-deploy-checks-the-assets-from-outside.md))                 |
-| Preparação da VPS, uma vez                                     | `frontend/scripts/prepare-vps.sh`                                                                                    |
-| Passos do mantenedor                                           | `frontend/scripts/deploy-wizard.sh`                                                                                  |
-| Workflow                                                       | `.github/workflows/deploy.yml`                                                                                       |
+| Peça                                                           | Onde                                                                                                                  |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Imagem                                                         | `frontend/Dockerfile` (o `.output` do build, em `node:24-alpine`), montada no Actions por `frontend/scripts/image.sh` |
+| Formato do log, vhosts, TLS e rotação                          | `frontend/nginx/log-without-query.conf`, `temestudo.conf`, `temestudo-stats.conf`, `tls.conf`, `logrotate-temestudo`  |
+| Etapas e scripts da VPS (troca blue/green, volta, GoatCounter) | `frontend/scripts/deploy-plan.ts` ([ADR 0007](adr/0007-the-deploy-plan-stays-separate-from-ssh.md))                   |
+| Execução pelo SSH, com o tempo de cada etapa                   | `frontend/scripts/vps.ts`, `stopwatch.ts` ([ADR 0009](adr/0009-the-deploy-log-times-each-step.md))                    |
+| Conferência de fora                                            | `frontend/scripts/check-live.ts` ([ADR 0008](adr/0008-the-deploy-checks-the-assets-from-outside.md))                  |
+| Preparação da VPS, uma vez                                     | `frontend/scripts/prepare-vps.sh`                                                                                     |
+| Passos do mantenedor                                           | `frontend/scripts/deploy-wizard.sh`                                                                                   |
+| Workflow                                                       | `.github/workflows/deploy.yml`                                                                                        |
 
 ## Antes do primeiro deploy
 
@@ -40,8 +40,8 @@ Sem `VPS_HOST`, `VPS_USER` ou `VPS_SSH_KEY`, o workflow roda os testes e o build
 
 Cada push na `main` que mexe no site (`frontend/`, `packages/`, o conteúdo, o lockfile) dispara o Deploy:
 
-1. O job `testes-e-build` roda tipos e testes e monta o build com o acervo do repositório, e é esse `.output` que sobe. Ao lado dele, o job `e2e` roda em três shards, cada um sobre um build do conteúdo de fixture. Conteúdo com erro derruba o build e nada é publicado, e um shard vermelho também segura a publicação.
-2. O job `publicar` manda o `.output`, o `Dockerfile` e a configuração do Nginx por scp para `/opt/temestudo/envio/`. Na VPS, o script monta a imagem `temestudo-app:sha-<commit>` e confere o contêiner do GoatCounter (veja a seção dele).
+1. O job `testes-e-build` roda tipos e testes e monta o build com o acervo do repositório, e faz dele a imagem `temestudo-app:sha-<commit>`. O `image.sh` sobe essa imagem no próprio Actions e confere que ela responde `/`; se não responde, nada é publicado. Ao lado dele, o job `e2e` roda em três shards, cada um sobre um build do conteúdo de fixture. Conteúdo com erro derruba o build e nada é publicado, e um shard vermelho também segura a publicação.
+2. O job `publicar` manda o arquivo da imagem e a configuração do Nginx por scp para `/opt/temestudo/envio/`. Na VPS, o script carrega a imagem com `docker load`, sem montar nada, e confere o contêiner do GoatCounter (veja a seção dele).
 3. A troca:
    - o contêiner novo sobe na porta livre do par 3011/3031, ao lado do antigo;
    - o script espera até 60 s que ele responda `/`;
@@ -56,7 +56,9 @@ Se o contêiner novo não responde ou o `nginx -t` recusa a configuração, o sc
 
 Para publicar a `main` sem um push: Actions, Deploy, "Run workflow" com `voltar` vazio, ou `gh workflow run deploy.yml --ref main`.
 
-A VPS guarda duas imagens: a no ar e a anterior. O SHA de cada uma fica em `/opt/temestudo/no-ar` e `/opt/temestudo/anterior`.
+A VPS guarda três imagens: a no ar e as duas anteriores. Cada troca apaga as mais velhas pela tag, só as de `temestudo-app`. O SHA da que está no ar fica em `/opt/temestudo/no-ar`, e o da versão que ela substituiu, em `/opt/temestudo/anterior`.
+
+Publicar de novo um commit usa a imagem que a VPS já tem dele. Se o envio falha ou a imagem não carrega, o site fica na versão que estava.
 
 ## Voltar à versão anterior
 

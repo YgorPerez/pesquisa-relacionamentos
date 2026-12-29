@@ -10,6 +10,8 @@ import { publish, rollback } from './vps.ts'
 const SHA_1 = 'aaaaaaa'
 const SHA_2 = 'bbbbbbb'
 const SHA_3 = 'ccccccc'
+const SHA_4 = 'ddddddd'
+const SHA_5 = 'eeeeeee'
 
 /** The include that tells Nginx the app's port. */
 const proxyTo = (port: number) => `proxy_pass http://127.0.0.1:${port};\n`
@@ -23,7 +25,7 @@ function aVps() {
     log,
     publish: (sha: string, commentToken?: string) =>
       publish({
-        output: fakeFrontend(sha),
+        ...fakeFrontend(sha),
         sha,
         commentToken,
         vps: vps.vps,
@@ -153,7 +155,7 @@ describe.skipIf(process.platform === 'win32')(
       expect(vps.read(vps.paths.vhost)).toBe(`temestudo.conf ${SHA_2}\n`)
     })
 
-    it('the third deploy goes back to the first port and deletes the images before the previous one', () => {
+    it('the third deploy goes back to the first port', () => {
       const vps = aVps()
       vps.publish(SHA_1)
       vps.publish(SHA_2)
@@ -161,11 +163,87 @@ describe.skipIf(process.platform === 'win32')(
       vps.publish(SHA_3)
 
       expect(vps.live().include).toBe(proxyTo(3011))
+    })
+
+    it('keeps the live image and the two before it, and only touches its own', () => {
+      const vps = aVps()
+      vps.addImage('another-app:sha-1111111')
+      for (const sha of [SHA_1, SHA_2, SHA_3, SHA_4]) vps.publish(sha)
+
       expect(vps.images()).toEqual([
+        'another-app:sha-1111111',
         'arp242/goatcounter:2.7.0',
         `temestudo-app:sha-${SHA_2}`,
         `temestudo-app:sha-${SHA_3}`,
+        `temestudo-app:sha-${SHA_4}`,
       ])
+      const removals = vps.calls().filter((c) => /prune|docker rmi/.test(c))
+      expect(removals).toEqual([`docker rmi temestudo-app:sha-${SHA_1}`])
+    })
+
+    it('after a rollback, the next deploy keeps the version it replaces, though it is not the newest', () => {
+      const vps = aVps()
+      for (const sha of [SHA_1, SHA_2, SHA_3, SHA_4]) vps.publish(sha)
+      vps.rollback(SHA_2)
+
+      vps.publish(SHA_5)
+
+      expect(vps.images().filter((i) => i.startsWith('temestudo-app'))).toEqual(
+        [
+          `temestudo-app:sha-${SHA_2}`,
+          `temestudo-app:sha-${SHA_4}`,
+          `temestudo-app:sha-${SHA_5}`,
+        ],
+      )
+      vps.rollback()
+      expect(vps.live().app?.image).toBe(`temestudo-app:sha-${SHA_2}`)
+    })
+
+    it('loads the image and builds nothing on the VPS, and a commit published again does not load twice', () => {
+      const vps = aVps()
+      vps.publish(SHA_1)
+      vps.publish(SHA_1)
+
+      const calls = vps.calls()
+      expect(calls.filter((c) => c.startsWith('docker load'))).toEqual([
+        'docker load -q -i envio/image.tar.gz',
+      ])
+      expect(calls.some((c) => c.startsWith('docker build'))).toBe(false)
+      expect(vps.live().app?.running).toBe(true)
+      expect(
+        vps.read(join(vps.paths.folder, 'envio', 'image.tar.gz')),
+      ).toBeNull()
+    })
+
+    it('an upload that fails or an image that does not load leaves what is live alone', () => {
+      const vps = aVps()
+      vps.publish(SHA_1)
+      const before = vps.live()
+      vps.calls()
+
+      vps.breakWith('image-does-not-load')
+      expect(() => vps.publish(SHA_2)).toThrow('Could not load the image')
+      vps.fix('image-does-not-load')
+      expect(() =>
+        publish({
+          ...fakeFrontend(SHA_2),
+          sha: SHA_2,
+          vps: {
+            ...vps.vps,
+            upload: () => {
+              throw new Error('scp failed')
+            },
+          },
+          paths: vps.paths,
+          say: () => {},
+        }),
+      ).toThrow('scp failed')
+
+      expect(vps.live()).toEqual(before)
+      expect(vps.images()).not.toContain(`temestudo-app:sha-${SHA_2}`)
+      const calls = vps.calls()
+      expect(calls.some((c) => /^docker (stop|rm|run)/.test(c))).toBe(false)
+      expect(calls).not.toContain('systemctl reload nginx')
     })
 
     it('rolling back without a SHA swaps to the previous deploy, without touching the vhost', () => {
@@ -347,7 +425,7 @@ describe.skipIf(process.platform === 'win32')(
       const vps = aVps()
 
       publish({
-        output: fakeFrontend(SHA_1),
+        ...fakeFrontend(SHA_1),
         sha: SHA_1,
         email: "a@b.com'; rm -rf /",
         vps: vps.vps,
